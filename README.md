@@ -15,9 +15,10 @@ Runs daily at 6:47 AM Mountain, and can be started by hand (workflow_dispatch).
 Every run writes a `finance_sync_runs` row first. The job then fails (so GitHub emails you) when:
 - SimpleFIN reports errors, e.g. "Auth required" for a bank that needs signing in again, or
   rejects the access URL.
-- An account has had no new transactions for 7+ days and its balance hasn't changed over that
-  span (a connection that still reports a fresh `balance_date` but has stopped updating).
-  Accounts marked `hidden` in `finance_accounts` are skipped.
+- A bank looks stuck: none of its accounts has had a new transaction or a balance change in
+  7+ days (a connection that still reports a fresh `balance_date` but has stopped updating).
+  It's judged per bank, so a quiet card at a bank whose other accounts are active isn't
+  flagged. Accounts marked `hidden` in `finance_accounts` are ignored.
 
 ## Reconnects
 Reconnecting a bank in SimpleFIN gives its accounts new ids. The sync matches incoming accounts

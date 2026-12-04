@@ -6,8 +6,8 @@ claims it once, stores the resulting access URL in public.finance_config, and re
 after that (setup tokens are single-use). You can delete the secret afterwards.
 
 Every run writes a finance_sync_runs row, then exits non-zero if SimpleFIN reported errors
-(e.g. "Auth required") or an account looks stuck: no new transactions for STALE_DAYS+ days
-while its balance is unchanged over the same span.
+(e.g. "Auth required") or a bank looks stuck: none of its accounts has a new transaction or a
+balance change in the last STALE_DAYS days.
 
 Reconnects: SimpleFIN issues new account ids when a bank is reconnected. Incoming accounts are
 matched to existing finance_accounts rows by (org_name, name) and keep the existing id, and
@@ -209,8 +209,9 @@ def drop_duplicate_txns(txn_rows: list[dict], since: str) -> list[dict]:
 
 # ---------------------------------------------------------------- health checks
 
-def stale_accounts(acct_ids: list[str], today: date) -> list[str]:
-    """Accounts with no transaction posted in STALE_DAYS+ days and a balance unchanged over that span."""
+def stale_banks(acct_ids: list[str], today: date) -> list[str]:
+    """Banks (org_name) where no account has a transaction posted in the last STALE_DAYS days or a
+    balance change over that span. Judged per bank so a quiet card at an active bank isn't flagged."""
     if not acct_ids:
         return []
     cutoff = (today - timedelta(days=STALE_DAYS)).isoformat()
@@ -223,14 +224,21 @@ def stale_accounts(acct_ids: list[str], today: date) -> list[str]:
             "select": "account_id,as_of_date,balance", "account_id": ids,
             "as_of_date": f"lte.{cutoff}", "order": "as_of_date.desc", "limit": 10000}):
         old_bal.setdefault(h["account_id"], h["balance"])  # latest balance at least STALE_DAYS old
-    out = []
+    active: set[str] = set()   # banks with at least one account showing activity
+    judged: set[str] = set()   # banks with at least one account old enough to judge
     for a in accts:
-        if a["hidden"] or a["id"] in recent or old_bal.get(a["id"]) is None or a["balance"] is None:
-            continue  # hidden, active, or not enough history to judge yet
-        if float(old_bal[a["id"]]) == float(a["balance"]):
-            out.append(f"{a['org_name']} / {a['name']}: no new transactions in {STALE_DAYS}+ days, "
-                       f"balance unchanged at {a['balance']}")
-    return out
+        if a["hidden"]:
+            continue
+        bank = a["org_name"]
+        prev = old_bal.get(a["id"])
+        if a["id"] in recent:
+            active.add(bank)
+        elif prev is not None and a["balance"] is not None:
+            judged.add(bank)
+            if float(prev) != float(a["balance"]):
+                active.add(bank)
+    return [f"{bank}: no account has new transactions or a balance change in {STALE_DAYS}+ days"
+            for bank in sorted(judged - active, key=str)]
 
 
 # ---------------------------------------------------------------- main
@@ -311,7 +319,7 @@ def main() -> int:
     for i in range(0, len(txn_rows), 500):
         sb_upsert("finance_transactions", txn_rows[i:i + 500], "account_id,id")
 
-    stale = stale_accounts(sorted(set(id_map.values())), today)
+    stale = stale_banks(sorted(set(id_map.values())), today)
     problems = errors + [f"Stale: {s}" for s in stale]
     sb_insert("finance_sync_runs", {"accounts": len(acct_rows), "transactions": len(txn_rows),
                                     "errors": problems or None})
