@@ -5,15 +5,10 @@ Daily read-only sync of bank and credit card accounts from
 schema in `finance_schema.sql`), so Claude can query balances and transactions.
 
 ## Setup
-1. Get a SimpleFIN access URL: create a setup token in SimpleFIN Bridge, then claim it once
-   (tokens are single-use):
-   ```sh
-   curl -s -X POST "$(echo '<setup token>' | base64 -d)"
-   ```
-   The response is the access URL (`https://user:pass@bridge.simplefin.org/simplefin`).
-2. Repo secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SIMPLEFIN_ACCESS_URL`.
-3. Actions → **Daily finance sync** → Run workflow with `sync_days` = 90.
+1. Repo secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SIMPLEFIN_SETUP_TOKEN`.
+2. Actions → **Daily finance sync** → Run workflow with `sync_days` = 90.
 
+The setup token is claimed once; the access URL is stored in `finance_config` and reused.
 Runs daily at 6:47 AM Mountain, and can be started by hand (workflow_dispatch).
 
 ## Failing runs

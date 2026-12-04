@@ -1,8 +1,9 @@
 """
 Daily finance sync: SimpleFIN Bridge -> Supabase (read-only bank/credit card data).
 
-The SimpleFIN access URL comes from the SIMPLEFIN_ACCESS_URL secret (see the README for how
-to claim one from a setup token).
+First run: put a SimpleFIN *setup token* in the SIMPLEFIN_SETUP_TOKEN secret. The script
+claims it once, stores the resulting access URL in public.finance_config, and reuses it
+after that (setup tokens are single-use). You can delete the secret afterwards.
 
 Every run writes a finance_sync_runs row, then exits non-zero if SimpleFIN reported errors
 (e.g. "Auth required") or an account looks stuck: no new transactions for STALE_DAYS+ days
@@ -15,13 +16,15 @@ similar description) under a different id are skipped.
 
 Env vars (GitHub secrets):
   SUPABASE_URL, SUPABASE_SERVICE_KEY   required (same as the health sync)
-  SIMPLEFIN_ACCESS_URL                 required
+  SIMPLEFIN_SETUP_TOKEN                needed only for the first run
+  SIMPLEFIN_ACCESS_URL                 optional override instead of the stored one
   FINANCE_SYNC_DAYS                    default 14 (use up to 90 for a backfill)
   TZ_NAME                              default America/Denver
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -80,6 +83,35 @@ class SimpleFINError(Exception):
     pass
 
 
+def access_url() -> str | None:
+    if os.getenv("SIMPLEFIN_ACCESS_URL"):
+        return os.environ["SIMPLEFIN_ACCESS_URL"].strip()
+    stored = sb_get("finance_config", {"key": "eq.simplefin_access_url", "select": "value"})
+    if stored:
+        return stored[0]["value"]
+    token = os.getenv("SIMPLEFIN_SETUP_TOKEN", "").strip()
+    if not token:
+        print("Waiting for setup: add a SIMPLEFIN_SETUP_TOKEN secret, then re-run this workflow.")
+        return None
+    # Make sure we can write before spending the single-use token
+    try:
+        sb_upsert("finance_config", [{"key": "write_check", "value": "ok",
+                                      "updated_at": datetime.now(timezone.utc).isoformat()}], "key")
+    except RuntimeError as e:
+        sys.exit("Can't write to Supabase, so the setup token was NOT used. SUPABASE_SERVICE_KEY must be "
+                 f"the service_role key (not anon/publishable). Details: {e}")
+    claim_url = base64.b64decode(token + "=" * (-len(token) % 4)).decode().strip()
+    r = requests.post(claim_url, headers={"Content-Length": "0"}, timeout=30)
+    if r.status_code != 200:
+        sys.exit(f"Claiming the setup token failed ({r.status_code}). Tokens are single-use; make a new one.")
+    url = r.text.strip()
+    sb_upsert("finance_config", [{"key": "simplefin_access_url", "value": url,
+                                  "updated_at": datetime.now(timezone.utc).isoformat()}], "key")
+    print("Claimed SimpleFIN setup token and stored the access URL.")
+    return url
+
+
+
 def fetch_accounts(url: str, start: datetime, end: datetime) -> dict:
     parts = urlsplit(url)
     auth = (parts.username or "", parts.password or "")
@@ -88,8 +120,8 @@ def fetch_accounts(url: str, start: datetime, end: datetime) -> dict:
     r = requests.get(f"{base}/accounts", auth=auth, timeout=90, params={
         "start-date": int(start.timestamp()), "end-date": int(end.timestamp()), "pending": 1})
     if r.status_code == 403:
-        raise SimpleFINError("SimpleFIN rejected the access URL (403). Claim a new one and update "
-                             "the SIMPLEFIN_ACCESS_URL secret.")
+        raise SimpleFINError("SimpleFIN rejected the access URL (403). Re-run with a new SIMPLEFIN_SETUP_TOKEN "
+                             "after deleting the simplefin_access_url row in finance_config.")
     if r.status_code >= 300:
         raise SimpleFINError(f"SimpleFIN /accounts failed: {r.status_code} {r.text[:300]}")
     return r.json()
@@ -204,10 +236,9 @@ def stale_accounts(acct_ids: list[str], today: date) -> list[str]:
 # ---------------------------------------------------------------- main
 
 def main() -> int:
-    url = os.getenv("SIMPLEFIN_ACCESS_URL", "").strip()
+    url = access_url()
     if not url:
-        print("SIMPLEFIN_ACCESS_URL is not set. Add it as a repo secret (see README).")
-        return 1
+        return 0
     now = datetime.now(timezone.utc)
     today = now.astimezone(TZ).date()
     start_all = now - timedelta(days=SYNC_DAYS)
