@@ -28,6 +28,6 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          SIMPLEFIN_SETUP_TOKEN: ${{ secrets.SIMPLEFIN_SETUP_TOKEN }}
+          SIMPLEFIN_ACCESS_URL: ${{ secrets.SIMPLEFIN_ACCESS_URL }}
           TZ_NAME: America/Denver
           FINANCE_SYNC_DAYS: ${{ github.event.inputs.sync_days || (github.event_name == 'push' && '90') || '14' }}
